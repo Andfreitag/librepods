@@ -58,6 +58,7 @@ private:
 
 signals:
     void trayClicked();
+    void takeControlRequested();
     void noiseControlChanged(AirpodsTrayApp::Enums::NoiseControlMode);
     void conversationalAwarenessToggled(bool enabled);
     void openApp();

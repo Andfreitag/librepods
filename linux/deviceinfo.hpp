@@ -27,6 +27,9 @@ class DeviceInfo : public QObject
     Q_PROPERTY(bool leftPodInEar READ isLeftPodInEar NOTIFY primaryChanged)
     Q_PROPERTY(bool rightPodInEar READ isRightPodInEar NOTIFY primaryChanged)
     Q_PROPERTY(QString bluetoothAddress READ bluetoothAddress WRITE setBluetoothAddress NOTIFY bluetoothAddressChanged)
+    Q_PROPERTY(QString lastBluetoothAddress READ lastBluetoothAddress WRITE setLastBluetoothAddress NOTIFY lastBluetoothAddressChanged)
+    Q_PROPERTY(bool ownsConnection READ ownsConnection WRITE setOwnsConnection NOTIFY ownsConnectionChanged)
+    Q_PROPERTY(QString activeOwnerName READ activeOwnerName WRITE setActiveOwnerName NOTIFY activeOwnerNameChanged)
     Q_PROPERTY(QString magicAccIRK READ magicAccIRKHex CONSTANT)
     Q_PROPERTY(QString magicAccEncKey READ magicAccEncKeyHex CONSTANT)
 
@@ -142,6 +145,41 @@ public:
             m_bluetoothAddress = address;
             emit bluetoothAddressChanged(address);
         }
+        if (!address.isEmpty())
+        {
+            setLastBluetoothAddress(address.toUpper());
+        }
+    }
+
+    QString lastBluetoothAddress() const { return m_lastBluetoothAddress; }
+    void setLastBluetoothAddress(const QString &address)
+    {
+        QString normalized = address.toUpper();
+        if (m_lastBluetoothAddress != normalized)
+        {
+            m_lastBluetoothAddress = normalized;
+            emit lastBluetoothAddressChanged(normalized);
+        }
+    }
+
+    bool ownsConnection() const { return m_ownsConnection; }
+    void setOwnsConnection(bool owns)
+    {
+        if (m_ownsConnection != owns)
+        {
+            m_ownsConnection = owns;
+            emit ownsConnectionChanged(owns);
+        }
+    }
+
+    QString activeOwnerName() const { return m_activeOwnerName; }
+    void setActiveOwnerName(const QString &name)
+    {
+        if (m_activeOwnerName != name)
+        {
+            m_activeOwnerName = name;
+            emit activeOwnerNameChanged(name);
+        }
     }
 
     QString podIcon() const { return getModelIcon(model()).first; }
@@ -171,6 +209,8 @@ public:
         setBluetoothAddress("");
         getEarDetection()->reset();
         setHearingAidEnabled(false);
+        setOwnsConnection(false);
+        setActiveOwnerName("");
     }
 
     void saveToSettings(QSettings &settings)
@@ -181,6 +221,7 @@ public:
         settings.setValue("magicAccIRK", magicAccIRK());
         settings.setValue("magicAccEncKey", magicAccEncKey());
         settings.setValue("hearingAidEnabled", hearingAidEnabled());
+        settings.setValue("bluetoothAddress", lastBluetoothAddress());
         settings.endGroup();
     }
     void loadFromSettings(const QSettings &settings)
@@ -190,6 +231,7 @@ public:
         setMagicAccIRK(settings.value("DeviceInfo/magicAccIRK", QByteArray()).toByteArray());
         setMagicAccEncKey(settings.value("DeviceInfo/magicAccEncKey", QByteArray()).toByteArray());
         setHearingAidEnabled(settings.value("DeviceInfo/hearingAidEnabled", false).toBool());
+        setLastBluetoothAddress(settings.value("DeviceInfo/bluetoothAddress", "").toString());
     }
 
     void updateBatteryStatus()
@@ -201,7 +243,17 @@ public:
             int headsetLevel = getBattery()->getState(Battery::Component::Headset).level;
             setBatteryStatus(QString("Headset: %1%").arg(headsetLevel));
         } else {
-            setBatteryStatus(QString("Left: %1%, Right: %2%, Case: %3%").arg(leftLevel).arg(rightLevel).arg(caseLevel));
+            QStringList parts;
+            if (getBattery()->isLeftPodAvailable()) {
+                parts << QString("Left: %1%").arg(leftLevel);
+            }
+            if (getBattery()->isRightPodAvailable()) {
+                parts << QString("Right: %1%").arg(rightLevel);
+            }
+            if (getBattery()->isCaseAvailable()) {
+                parts << QString("Case: %1%").arg(caseLevel);
+            }
+            setBatteryStatus(parts.join(", "));
         }
     }
 
@@ -217,6 +269,9 @@ signals:
     void oneBudANCModeChanged(bool enabled);
     void modelChanged();
     void bluetoothAddressChanged(const QString &address);
+    void lastBluetoothAddressChanged(const QString &address);
+    void ownsConnectionChanged(bool owns);
+    void activeOwnerNameChanged(const QString &name);
 
 private:
     QString m_batteryStatus;
@@ -233,5 +288,8 @@ private:
     QString m_modelNumber;
     QString m_manufacturer;
     QString m_bluetoothAddress;
+    QString m_lastBluetoothAddress;
+    bool m_ownsConnection = false;
+    QString m_activeOwnerName;
     EarDetection *m_earDetection;
 };

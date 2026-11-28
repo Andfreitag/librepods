@@ -176,27 +176,48 @@ bool PulseAudioController::setCardProfile(const QString &cardName, const QString
 {
     if (!m_initialized) return false;
 
+    struct CallbackData {
+        bool success = false;
+        pa_threaded_mainloop *mainloop;
+    } data;
+    data.mainloop = m_mainloop;
+
     pa_threaded_mainloop_lock(m_mainloop);
-    
+
     auto successCallback = [](pa_context *c, int success, void *userdata) {
-        pa_threaded_mainloop *mainloop = static_cast<pa_threaded_mainloop*>(userdata);
-        pa_threaded_mainloop_signal(mainloop, 0);
+        Q_UNUSED(c);
+        CallbackData *d = static_cast<CallbackData*>(userdata);
+        d->success = (success != 0);
+        pa_threaded_mainloop_signal(d->mainloop, 0);
     };
-    
-    pa_operation *op = pa_context_set_card_profile_by_name(m_context, 
-        cardName.toUtf8().constData(), 
-        profileName.toUtf8().constData(), 
-        successCallback, m_mainloop);
-    bool success = waitForOperation(op);
+
+    pa_operation *op = pa_context_set_card_profile_by_name(m_context,
+        cardName.toUtf8().constData(),
+        profileName.toUtf8().constData(),
+        successCallback, &data);
+    bool opDone = waitForOperation(op);
     if (op) pa_operation_unref(op);
     pa_threaded_mainloop_unlock(m_mainloop);
 
-    return success;
+    return opDone && data.success;
 }
+
+namespace {
+bool matchesMac(const QString &name, const QString &mac)
+{
+    if (mac.isEmpty()) return false;
+    QString underscoreMac = mac;
+    underscoreMac.replace(':', '_');
+    QString colonMac = mac;
+    colonMac.replace('_', ':');
+    return name.contains(underscoreMac, Qt::CaseInsensitive) ||
+           name.contains(colonMac, Qt::CaseInsensitive);
+}
+} // namespace
 
 QString PulseAudioController::getCardNameForDevice(const QString &macAddress)
 {
-    if (!m_initialized) return QString();
+    if (!m_initialized || macAddress.isEmpty()) return QString();
 
     struct CallbackData {
         QString cardName;
@@ -207,6 +228,7 @@ QString PulseAudioController::getCardNameForDevice(const QString &macAddress)
     data.mainloop = m_mainloop;
 
     auto callback = [](pa_context *c, const pa_card_info *info, int eol, void *userdata) {
+        Q_UNUSED(c);
         CallbackData *d = static_cast<CallbackData*>(userdata);
         if (eol > 0)
         {
@@ -216,7 +238,7 @@ QString PulseAudioController::getCardNameForDevice(const QString &macAddress)
         if (info)
         {
             QString name = QString::fromUtf8(info->name);
-            if (name.startsWith("bluez") && name.contains(d->targetMac))
+            if (name.startsWith("bluez") && matchesMac(name, d->targetMac))
             {
                 d->cardName = name;
                 pa_threaded_mainloop_signal(d->mainloop, 0);
@@ -236,9 +258,133 @@ QString PulseAudioController::getCardNameForDevice(const QString &macAddress)
     return data.cardName;
 }
 
+QString PulseAudioController::getSinkNameForDevice(const QString &macAddress)
+{
+    if (!m_initialized || macAddress.isEmpty()) return QString();
+
+    struct CallbackData {
+        QString sinkName;
+        QString targetMac;
+        pa_threaded_mainloop *mainloop;
+    } data;
+    data.targetMac = macAddress;
+    data.mainloop = m_mainloop;
+
+    auto callback = [](pa_context *c, const pa_sink_info *info, int eol, void *userdata) {
+        Q_UNUSED(c);
+        CallbackData *d = static_cast<CallbackData*>(userdata);
+        if (eol > 0)
+        {
+            pa_threaded_mainloop_signal(d->mainloop, 0);
+            return;
+        }
+        if (info && info->name)
+        {
+            QString name = QString::fromUtf8(info->name);
+            if (name.startsWith("bluez") && matchesMac(name, d->targetMac))
+            {
+                d->sinkName = name;
+                pa_threaded_mainloop_signal(d->mainloop, 0);
+            }
+        }
+    };
+
+    pa_threaded_mainloop_lock(m_mainloop);
+    pa_operation *op = pa_context_get_sink_info_list(m_context, callback, &data);
+    if (op)
+    {
+        waitForOperation(op);
+        pa_operation_unref(op);
+    }
+    pa_threaded_mainloop_unlock(m_mainloop);
+
+    return data.sinkName;
+}
+
+bool PulseAudioController::setDefaultSink(const QString &sinkName)
+{
+    if (!m_initialized || sinkName.isEmpty()) return false;
+
+    struct CallbackData {
+        bool success = false;
+        pa_threaded_mainloop *mainloop;
+    } data;
+    data.mainloop = m_mainloop;
+
+    pa_threaded_mainloop_lock(m_mainloop);
+
+    auto successCallback = [](pa_context *c, int success, void *userdata) {
+        Q_UNUSED(c);
+        CallbackData *d = static_cast<CallbackData*>(userdata);
+        d->success = (success != 0);
+        pa_threaded_mainloop_signal(d->mainloop, 0);
+    };
+
+    pa_operation *op = pa_context_set_default_sink(m_context,
+        sinkName.toUtf8().constData(),
+        successCallback, &data);
+    bool opDone = waitForOperation(op);
+    if (op) pa_operation_unref(op);
+    pa_threaded_mainloop_unlock(m_mainloop);
+
+    return opDone && data.success;
+}
+
+void PulseAudioController::moveActiveStreamsToSink(const QString &sinkName)
+{
+    if (!m_initialized || sinkName.isEmpty()) return;
+
+    struct SinkInputListData {
+        QList<uint32_t> indices;
+        pa_threaded_mainloop *mainloop;
+    } listData;
+    listData.mainloop = m_mainloop;
+
+    auto listCallback = [](pa_context *c, const pa_sink_input_info *info, int eol, void *userdata) {
+        Q_UNUSED(c);
+        SinkInputListData *d = static_cast<SinkInputListData*>(userdata);
+        if (eol > 0)
+        {
+            pa_threaded_mainloop_signal(d->mainloop, 0);
+            return;
+        }
+        if (info)
+        {
+            d->indices.append(info->index);
+        }
+    };
+
+    pa_threaded_mainloop_lock(m_mainloop);
+    pa_operation *listOp = pa_context_get_sink_input_info_list(m_context, listCallback, &listData);
+    if (listOp)
+    {
+        waitForOperation(listOp);
+        pa_operation_unref(listOp);
+    }
+
+    auto moveCallback = [](pa_context *c, int success, void *userdata) {
+        Q_UNUSED(c);
+        Q_UNUSED(success);
+        pa_threaded_mainloop_signal(static_cast<pa_threaded_mainloop*>(userdata), 0);
+    };
+
+    const QByteArray sinkBytes = sinkName.toUtf8();
+    for (uint32_t idx : listData.indices)
+    {
+        pa_operation *moveOp = pa_context_move_sink_input_by_name(
+            m_context, idx, sinkBytes.constData(), moveCallback, m_mainloop);
+        if (moveOp)
+        {
+            waitForOperation(moveOp);
+            pa_operation_unref(moveOp);
+        }
+    }
+    pa_threaded_mainloop_unlock(m_mainloop);
+}
+
 bool PulseAudioController::isProfileAvailable(const QString &cardName, const QString &profileName)
 {
-    if (!m_initialized) return false;
+    if (!m_initialized || cardName.isEmpty()) return false;
 
     struct CallbackData {
         bool available;
@@ -252,6 +398,7 @@ bool PulseAudioController::isProfileAvailable(const QString &cardName, const QSt
     data.mainloop = m_mainloop;
 
     auto callback = [](pa_context *c, const pa_card_info *info, int eol, void *userdata) {
+        Q_UNUSED(c);
         CallbackData *d = static_cast<CallbackData*>(userdata);
         if (eol > 0)
         {
@@ -260,12 +407,27 @@ bool PulseAudioController::isProfileAvailable(const QString &cardName, const QSt
         }
         if (info && QString::fromUtf8(info->name) == d->targetCard)
         {
-            for (uint32_t i = 0; i < info->n_profiles; i++)
+            if (info->profiles2)
             {
-                if (QString::fromUtf8(info->profiles[i].name) == d->targetProfile)
+                for (uint32_t i = 0; info->profiles2[i]; ++i)
                 {
-                    d->available = true;
-                    break;
+                    if (QString::fromUtf8(info->profiles2[i]->name) == d->targetProfile &&
+                        info->profiles2[i]->available != 0)
+                    {
+                        d->available = true;
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                for (uint32_t i = 0; i < info->n_profiles; i++)
+                {
+                    if (QString::fromUtf8(info->profiles[i].name) == d->targetProfile)
+                    {
+                        d->available = true;
+                        break;
+                    }
                 }
             }
             pa_threaded_mainloop_signal(d->mainloop, 0);

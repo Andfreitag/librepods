@@ -35,7 +35,8 @@ public:
   void followMediaChanges();
   bool isActiveOutputDeviceAirPods();
   void handleConversationalAwareness(const QByteArray &data);
-  void activateA2dpProfile();
+  bool activateA2dpProfile(bool allowWirePlumberRestart = false);
+  bool setAirPodsAsDefaultSink();
   void removeAudioOutputDevice();
   void setConnectedDeviceMacAddress(const QString &macAddress);
   bool isA2dpProfileAvailable();
@@ -47,6 +48,7 @@ public:
 
   void play();
   void pause();
+  void pauseWithoutResumeTracking();
   MediaState getCurrentMediaState() const;
 
 Q_SIGNALS:
@@ -56,6 +58,7 @@ private:
   MediaState mediaStateFromPlayerctlOutput(const QString &output) const;
   QString getAudioDeviceName();
   QStringList getPlayingMediaPlayers();
+  void pausePlayers(bool trackForResume);
 
   QStringList pausedByAppServices;
   int initialVolume = -1;

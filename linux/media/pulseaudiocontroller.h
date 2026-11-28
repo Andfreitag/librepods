@@ -19,6 +19,9 @@ public:
     bool setSinkVolume(const QString &sinkName, int volumePercent);
     bool setCardProfile(const QString &cardName, const QString &profileName);
     QString getCardNameForDevice(const QString &macAddress);
+    QString getSinkNameForDevice(const QString &macAddress);
+    bool setDefaultSink(const QString &sinkName);
+    void moveActiveStreamsToSink(const QString &sinkName);
     bool isProfileAvailable(const QString &cardName, const QString &profileName);
 
 private:

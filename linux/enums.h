@@ -33,7 +33,8 @@ namespace AirpodsTrayApp
             AirPodsMaxLightning,
             AirPodsMaxUSBC,
             AirPods4,
-            AirPods4ANC
+            AirPods4ANC,
+            AirPodsPro3
         };
         Q_ENUM_NS(AirPodsModel)
 
@@ -63,9 +64,21 @@ namespace AirpodsTrayApp
                 {"A3054", AirPodsModel::AirPods4},
                 {"A3056", AirPodsModel::AirPods4ANC},
                 {"A3055", AirPodsModel::AirPods4ANC},
-                {"A3057", AirPodsModel::AirPods4ANC}};
+                {"A3057", AirPodsModel::AirPods4ANC},
+                {"A3063", AirPodsModel::AirPodsPro3},
+                {"A3064", AirPodsModel::AirPodsPro3},
+                {"A3065", AirPodsModel::AirPodsPro3}};
 
             return modelNumberMap.value(modelNumber, AirPodsModel::Unknown);
+        }
+
+        // Get model enum from 19-byte charging case BLE beacon product ID (big-endian bytes 0..1 of decrypted payload)
+        inline AirPodsModel parseCaseProductId(quint16 productId)
+        {
+            static const QHash<quint16, AirPodsModel> caseProductMap = {
+                {0x2920, AirPodsModel::AirPodsPro3},
+            };
+            return caseProductMap.value(productId, AirPodsModel::Unknown);
         }
 
         // Return icons based on model
@@ -82,6 +95,7 @@ namespace AirpodsTrayApp
                 case AirPodsModel::AirPodsPro:
                 case AirPodsModel::AirPodsPro2Lightning:
                 case AirPodsModel::AirPodsPro2USBC:
+                case AirPodsModel::AirPodsPro3:
                     return {"podpro.png", "podpro_case.png"};
                 case AirPodsModel::AirPodsMaxLightning:
                 case AirPodsModel::AirPodsMaxUSBC:

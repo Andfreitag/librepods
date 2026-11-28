@@ -67,6 +67,10 @@ void TrayIconManager::setupMenuActions()
     trayMenu->addAction(settingsMenu);
     connect(settingsMenu, &QAction::triggered, qApp, [this](){emit openSettings();});
 
+    QAction *takeControlAction = new QAction(tr("Take Control"), trayMenu);
+    trayMenu->addAction(takeControlAction);
+    connect(takeControlAction, &QAction::triggered, this, [this](){emit takeControlRequested();});
+
     trayMenu->addSeparator();
 
     // Conversational Awareness Toggle

@@ -16,10 +16,18 @@ public:
     ~BluetoothMonitor();
 
     bool checkAlreadyConnectedDevices();
+    QString findPairedAirPodsAddress();
+    QString getLocalAdapterAddress();
+    QString findDeviceObjectPath(const QString &macAddress);
+    bool isDeviceConnected(const QString &macAddress);
+    void connectDeviceAsync(const QString &macAddress);
+    void connectA2dpProfileAsync(const QString &macAddress);
 
 signals:
     void deviceConnected(const QString &macAddress, const QString &deviceName);
     void deviceDisconnected(const QString &macAddress, const QString &deviceName);
+    void deviceConnectFinished(const QString &macAddress, bool success, const QString &error);
+    void a2dpProfileConnectFinished(const QString &macAddress, bool success, const QString &error);
 
 private slots:
     void onPropertiesChanged(const QString &interface, const QVariantMap &changedProps, const QStringList &invalidatedProps);
@@ -27,6 +35,7 @@ private slots:
 private:
     QDBusConnection m_dbus;
     void registerDBusService();
+    bool fetchManagedObjects(ManagedObjectList &objects) const;
     bool isAirPodsDevice(const QString &devicePath);
     QString getDeviceName(const QString &devicePath);
 };

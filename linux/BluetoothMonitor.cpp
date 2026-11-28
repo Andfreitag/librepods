@@ -5,6 +5,11 @@
 #include <QDBusObjectPath>
 #include <QDBusMetaType>
 
+namespace {
+constexpr const char *AIRPODS_AACP_UUID = "74ec2172-0bad-4d01-8f77-997b2be0722a";
+constexpr const char *A2DP_SINK_UUID = "0000110b-0000-1000-8000-00805f9b34fb";
+} // namespace
+
 BluetoothMonitor::BluetoothMonitor(QObject *parent)
     : QObject(parent), m_dbus(QDBusConnection::systemBus())
 {
@@ -37,6 +42,21 @@ void BluetoothMonitor::registerDBusService()
     }
 }
 
+bool BluetoothMonitor::fetchManagedObjects(ManagedObjectList &objects) const
+{
+    QDBusInterface objectManager("org.bluez", "/", "org.freedesktop.DBus.ObjectManager", m_dbus);
+    QDBusMessage reply = objectManager.call("GetManagedObjects");
+    if (reply.type() == QDBusMessage::ErrorMessage || reply.arguments().isEmpty())
+    {
+        LOG_WARN("Failed to get managed objects: " << reply.errorMessage());
+        return false;
+    }
+
+    const QDBusArgument arg = reply.arguments().constFirst().value<QDBusArgument>();
+    arg >> objects;
+    return true;
+}
+
 bool BluetoothMonitor::isAirPodsDevice(const QString &devicePath)
 {
     QDBusInterface deviceInterface("org.bluez", devicePath, "org.freedesktop.DBus.Properties", m_dbus);
@@ -49,7 +69,7 @@ bool BluetoothMonitor::isAirPodsDevice(const QString &devicePath)
     }
 
     QStringList uuids = uuidsReply.value().toStringList();
-    return uuids.contains("74ec2172-0bad-4d01-8f77-997b2be0722a");
+    return uuids.contains(AIRPODS_AACP_UUID);
 }
 
 QString BluetoothMonitor::getDeviceName(const QString &devicePath)
@@ -65,25 +85,16 @@ QString BluetoothMonitor::getDeviceName(const QString &devicePath)
 
 bool BluetoothMonitor::checkAlreadyConnectedDevices()
 {
-    QDBusInterface objectManager("org.bluez", "/", "org.freedesktop.DBus.ObjectManager", m_dbus);
-    QDBusMessage reply = objectManager.call("GetManagedObjects");
-
-    if (reply.type() == QDBusMessage::ErrorMessage)
+    ManagedObjectList managedObjects;
+    if (!fetchManagedObjects(managedObjects))
     {
-        LOG_WARN("Failed to get managed objects: " << reply.errorMessage());
         return false;
     }
-
-    QVariant firstArg = reply.arguments().constFirst();
-    QDBusArgument arg = firstArg.value<QDBusArgument>();
-    ManagedObjectList managedObjects;
-    arg >> managedObjects;
 
     bool deviceFound = false;
 
     for (auto it = managedObjects.constBegin(); it != managedObjects.constEnd(); ++it)
     {
-        const QDBusObjectPath &objPath = it.key();
         const QMap<QString, QVariantMap> &interfaces = it.value();
 
         if (interfaces.contains("org.bluez.Device1"))
@@ -98,7 +109,7 @@ bool BluetoothMonitor::checkAlreadyConnectedDevices()
             }
 
             QStringList uuids = deviceProps["UUIDs"].toStringList();
-            bool isAirPods = uuids.contains("74ec2172-0bad-4d01-8f77-997b2be0722a");
+            bool isAirPods = uuids.contains(AIRPODS_AACP_UUID);
 
             if (isAirPods)
             {
@@ -126,36 +137,211 @@ void BluetoothMonitor::onPropertiesChanged(const QString &interface, const QVari
         return;
     }
 
-    if (changedProps.contains("Connected"))
+    const bool shouldHandleConnected = changedProps.contains("Connected");
+    const bool shouldHandleResolved = !shouldHandleConnected &&
+                                      changedProps.contains("ServicesResolved") &&
+                                      changedProps["ServicesResolved"].toBool();
+    if (!shouldHandleConnected && !shouldHandleResolved)
     {
-        bool connected = changedProps["Connected"].toBool();
-        QString path = QDBusContext::message().path();
+        return;
+    }
 
-        if (!isAirPodsDevice(path))
+    QString path = QDBusContext::message().path();
+    if (!isAirPodsDevice(path))
+    {
+        return;
+    }
+
+    QDBusInterface deviceInterface("org.bluez", path, "org.freedesktop.DBus.Properties", m_dbus);
+    bool connected = false;
+    if (shouldHandleConnected)
+    {
+        connected = changedProps["Connected"].toBool();
+    }
+    else
+    {
+        QDBusReply<QVariant> connReply = deviceInterface.call("Get", "org.bluez.Device1", "Connected");
+        if (!connReply.isValid() || !connReply.value().toBool())
         {
             return;
         }
+        connected = true;
+    }
 
-        QDBusInterface deviceInterface("org.bluez", path, "org.freedesktop.DBus.Properties", m_dbus);
+    QDBusReply<QVariant> addrReply = deviceInterface.call("Get", "org.bluez.Device1", "Address");
+    if (!addrReply.isValid())
+    {
+        return;
+    }
+    QString macAddress = addrReply.value().toString();
+    QString deviceName = getDeviceName(path);
 
-        // Get the device address
-        QDBusReply<QVariant> addrReply = deviceInterface.call("Get", "org.bluez.Device1", "Address");
-        if (!addrReply.isValid())
+    if (connected)
+    {
+        emit deviceConnected(macAddress, deviceName);
+        LOG_DEBUG((shouldHandleConnected ? "AirPods device connected:" : "AirPods services resolved while connected:")
+                  << macAddress << " Name:" << deviceName);
+    }
+    else
+    {
+        emit deviceDisconnected(macAddress, deviceName);
+        LOG_DEBUG("AirPods device disconnected:" << macAddress << " Name:" << deviceName);
+    }
+}
+
+QString BluetoothMonitor::findPairedAirPodsAddress()
+{
+    ManagedObjectList managedObjects;
+    if (!fetchManagedObjects(managedObjects))
+    {
+        return QString();
+    }
+
+    QString fallbackMac;
+    for (auto it = managedObjects.constBegin(); it != managedObjects.constEnd(); ++it)
+    {
+        const QMap<QString, QVariantMap> &interfaces = it.value();
+        if (!interfaces.contains("org.bluez.Device1"))
+            continue;
+
+        const QVariantMap &props = interfaces.value("org.bluez.Device1");
+        QStringList uuids = props.value("UUIDs").toStringList();
+        if (!uuids.contains(AIRPODS_AACP_UUID))
+            continue;
+
+        if (!props.value("Paired", false).toBool())
+            continue;
+
+        QString mac = props.value("Address").toString().toUpper();
+        if (mac.isEmpty())
+            continue;
+
+        if (props.value("Connected", false).toBool())
+            return mac;
+
+        if (fallbackMac.isEmpty())
+            fallbackMac = mac;
+    }
+
+    return fallbackMac;
+}
+
+QString BluetoothMonitor::getLocalAdapterAddress()
+{
+    ManagedObjectList managedObjects;
+    if (!fetchManagedObjects(managedObjects))
+    {
+        return QString();
+    }
+
+    QString fallbackMac;
+    for (auto it = managedObjects.constBegin(); it != managedObjects.constEnd(); ++it)
+    {
+        const QMap<QString, QVariantMap> &interfaces = it.value();
+        if (!interfaces.contains("org.bluez.Adapter1"))
+            continue;
+
+        const QVariantMap &props = interfaces.value("org.bluez.Adapter1");
+        QString mac = props.value("Address").toString().toUpper();
+        if (mac.isEmpty())
+            continue;
+
+        if (props.value("Powered", false).toBool())
+            return mac;
+
+        if (fallbackMac.isEmpty())
+            fallbackMac = mac;
+    }
+
+    return fallbackMac;
+}
+
+QString BluetoothMonitor::findDeviceObjectPath(const QString &macAddress)
+{
+    if (macAddress.isEmpty())
+        return QString();
+
+    ManagedObjectList managedObjects;
+    if (!fetchManagedObjects(managedObjects))
+    {
+        return QString();
+    }
+
+    for (auto it = managedObjects.constBegin(); it != managedObjects.constEnd(); ++it)
+    {
+        const QMap<QString, QVariantMap> &interfaces = it.value();
+        if (!interfaces.contains("org.bluez.Device1"))
+            continue;
+
+        const QVariantMap &props = interfaces.value("org.bluez.Device1");
+        if (props.value("Address").toString().compare(macAddress, Qt::CaseInsensitive) == 0)
         {
-            return;
+            return it.key().path();
         }
-        QString macAddress = addrReply.value().toString();
-        QString deviceName = getDeviceName(path);
+    }
 
-        if (connected)
+    return QString();
+}
+
+bool BluetoothMonitor::isDeviceConnected(const QString &macAddress)
+{
+    QString path = findDeviceObjectPath(macAddress);
+    if (path.isEmpty())
+        return false;
+
+    QDBusInterface deviceInterface("org.bluez", path, "org.freedesktop.DBus.Properties", m_dbus);
+    QDBusReply<QVariant> connectedReply = deviceInterface.call("Get", "org.bluez.Device1", "Connected");
+    return connectedReply.isValid() && connectedReply.value().toBool();
+}
+
+void BluetoothMonitor::connectDeviceAsync(const QString &macAddress)
+{
+    QString path = findDeviceObjectPath(macAddress);
+    if (path.isEmpty())
+    {
+        emit deviceConnectFinished(macAddress, false, tr("Device not found in BlueZ"));
+        return;
+    }
+
+    QDBusInterface deviceInterface("org.bluez", path, "org.bluez.Device1", m_dbus);
+    QDBusPendingCall call = deviceInterface.asyncCall("Connect");
+    QDBusPendingCallWatcher *watcher = new QDBusPendingCallWatcher(call, this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, macAddress, watcher]() {
+        QDBusPendingReply<> reply = *watcher;
+        if (reply.isError())
         {
-            emit deviceConnected(macAddress, deviceName);
-            LOG_DEBUG("AirPods device connected:" << macAddress << " Name:" << deviceName);
+            emit deviceConnectFinished(macAddress, false, reply.error().message());
         }
         else
         {
-            emit deviceDisconnected(macAddress, deviceName);
-            LOG_DEBUG("AirPods device disconnected:" << macAddress << " Name:" << deviceName);
+            emit deviceConnectFinished(macAddress, true, QString());
         }
+        watcher->deleteLater();
+    });
+}
+
+void BluetoothMonitor::connectA2dpProfileAsync(const QString &macAddress)
+{
+    QString path = findDeviceObjectPath(macAddress);
+    if (path.isEmpty())
+    {
+        emit a2dpProfileConnectFinished(macAddress, false, tr("Device not found in BlueZ"));
+        return;
     }
+
+    QDBusInterface deviceInterface("org.bluez", path, "org.bluez.Device1", m_dbus);
+    QDBusPendingCall call = deviceInterface.asyncCall("ConnectProfile", QString::fromLatin1(A2DP_SINK_UUID));
+    QDBusPendingCallWatcher *watcher = new QDBusPendingCallWatcher(call, this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, macAddress, watcher]() {
+        QDBusPendingReply<> reply = *watcher;
+        if (reply.isError())
+        {
+            emit a2dpProfileConnectFinished(macAddress, false, reply.error().message());
+        }
+        else
+        {
+            emit a2dpProfileConnectFinished(macAddress, true, QString());
+        }
+        watcher->deleteLater();
+    });
 }

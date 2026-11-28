@@ -7,7 +7,7 @@ ApplicationWindow {
     id: mainWindow
     visible: !airPodsTrayApp.hideOnStart
     width: 400
-    height: 300
+    height: 340
     title: "LibrePods"
     objectName: "mainWindowObject"
 
@@ -72,20 +72,32 @@ ApplicationWindow {
                 Rectangle {
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.topMargin: 10
-                    width: 120
+                    width: 220
                     height: 24
                     radius: 12
-                    color: airPodsTrayApp.airpodsConnected ? "#30D158" : "#FF453A"
-                    opacity: 0.8
-                    visible: !airPodsTrayApp.airpodsConnected
+                    color: !airPodsTrayApp.airpodsConnected ? "#FF453A" : (!airPodsTrayApp.deviceInfo.ownsConnection ? "#FF9F0A" : "#30D158")
+                    opacity: 0.85
+                    visible: !airPodsTrayApp.airpodsConnected || !airPodsTrayApp.deviceInfo.ownsConnection
 
                     Label {
                         anchors.centerIn: parent
-                        text: airPodsTrayApp.airpodsConnected ? qsTr("Connected") : qsTr("Disconnected")
+                        text: !airPodsTrayApp.airpodsConnected
+                              ? qsTr("Disconnected")
+                              : (airPodsTrayApp.deviceInfo.activeOwnerName !== ""
+                                 ? qsTr("In Use on %1").arg(airPodsTrayApp.deviceInfo.activeOwnerName)
+                                 : qsTr("In Use on Another Device"))
                         color: "white"
                         font.pixelSize: 12
                         font.weight: Font.Medium
                     }
+                }
+
+                Button {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    visible: (airPodsTrayApp.airpodsConnected && !airPodsTrayApp.deviceInfo.ownsConnection)
+                             || (!airPodsTrayApp.airpodsConnected && airPodsTrayApp.deviceInfo.lastBluetoothAddress !== "")
+                    text: airPodsTrayApp.airpodsConnected ? qsTr("Take Control") : qsTr("Connect & Take Control")
+                    onClicked: airPodsTrayApp.takeControl(true)
                 }
 
                 // Battery Indicator Row

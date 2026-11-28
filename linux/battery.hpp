@@ -187,25 +187,13 @@ public:
                 states[Component::Headset] =  {static_cast<quint8>(battery), statuses[idx] ? BatteryStatus::Charging : BatteryStatus::Discharging};
             }
         } else {
-            if (rawLeftBattery == CHAR_MAX) {
-                rawLeftBattery = states.value(Component::Left).level; // Use last valid level
-                isLeftCharging = states.value(Component::Left).status == BatteryStatus::Charging;
+            if (rawLeftBatteryByte != 0xFF && rawLeftBattery <= 100) {
+                states[Component::Left] = {static_cast<quint8>(rawLeftBattery), isLeftCharging ? BatteryStatus::Charging : BatteryStatus::Discharging};
             }
-
-            if (rawRightBattery == CHAR_MAX) {
-                rawRightBattery = states.value(Component::Right).level; // Use last valid level
-                isRightCharging = states.value(Component::Right).status == BatteryStatus::Charging;
+            if (rawRightBatteryByte != 0xFF && rawRightBattery <= 100) {
+                states[Component::Right] = {static_cast<quint8>(rawRightBattery), isRightCharging ? BatteryStatus::Charging : BatteryStatus::Discharging};
             }
-
-            if (rawCaseBattery == CHAR_MAX) {
-                rawCaseBattery = states.value(Component::Case).level; // Use last valid level
-                isCaseCharging = states.value(Component::Case).status == BatteryStatus::Charging;
-            }
-
-            // Update states
-            states[Component::Left] = {static_cast<quint8>(rawLeftBattery), isLeftCharging ? BatteryStatus::Charging : BatteryStatus::Discharging};
-            states[Component::Right] = {static_cast<quint8>(rawRightBattery), isRightCharging ? BatteryStatus::Charging : BatteryStatus::Discharging};
-            if (podInCase) {
+            if (rawCaseBatteryByte != 0xFF && rawCaseBattery <= 100) {
                 states[Component::Case] = {static_cast<quint8>(rawCaseBattery), isCaseCharging ? BatteryStatus::Charging : BatteryStatus::Discharging};
             }
             primaryPod = isLeftPodPrimary ? Component::Left : Component::Right;
@@ -215,6 +203,86 @@ public:
         emit primaryChanged();
 
         return true;
+    }
+
+    bool updateCaseFromEncryptedPacket(const QByteArray &packet)
+    {
+        if (packet.size() != 16)
+        {
+            return false;
+        }
+
+        const unsigned char rawCaseBatteryByte = static_cast<unsigned char>(packet.at(3));
+        auto [isCaseCharging, rawCaseBattery] = formatBattery(rawCaseBatteryByte);
+        if (rawCaseBatteryByte == 0xFF || rawCaseBattery > 100)
+        {
+            return false;
+        }
+
+        const quint8 newLevel = static_cast<quint8>(rawCaseBattery);
+        const BatteryStatus newStatus = isCaseCharging ? BatteryStatus::Charging : BatteryStatus::Discharging;
+        const BatteryState current = states.value(Component::Case);
+        if (current.level == newLevel && current.status == newStatus)
+        {
+            return false;
+        }
+
+        states[Component::Case] = {newLevel, newStatus};
+        emit batteryStatusChanged();
+        return true;
+    }
+
+    bool updateFromCaseBeacon(const QByteArray &packet, bool includePods)
+    {
+        if (packet.size() != 16)
+        {
+            return false;
+        }
+
+        bool changed = false;
+        auto updateComp = [&](Component comp, int byteIndex) {
+            const unsigned char rawByte = static_cast<unsigned char>(packet.at(byteIndex));
+            auto [isCharging, level] = formatBattery(rawByte);
+            if (rawByte == 0xFF || level > 100)
+            {
+                return;
+            }
+
+            const quint8 newLevel = static_cast<quint8>(level);
+            const BatteryStatus newStatus = isCharging ? BatteryStatus::Charging : BatteryStatus::Discharging;
+            const BatteryState current = states.value(comp);
+            if (current.level == newLevel && current.status == newStatus)
+            {
+                return;
+            }
+
+            states[comp] = {newLevel, newStatus};
+            changed = true;
+        };
+
+        updateComp(Component::Case, 3);
+        if (includePods)
+        {
+            updateComp(Component::Left, 4);
+            updateComp(Component::Right, 5);
+        }
+        else
+        {
+            if (!isLeftPodAvailable())
+            {
+                updateComp(Component::Left, 4);
+            }
+            if (!isRightPodAvailable())
+            {
+                updateComp(Component::Right, 5);
+            }
+        }
+
+        if (changed)
+        {
+            emit batteryStatusChanged();
+        }
+        return changed;
     }
 
     // Get the raw state for a component

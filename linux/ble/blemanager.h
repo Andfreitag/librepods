@@ -2,13 +2,16 @@
 #define BLEMANAGER_H
 
 #include <QObject>
-#include <QBluetoothDeviceDiscoveryAgent>
+#include <QtDBus/QtDBus>
 #include <QMap>
 #include <QString>
 #include <QDateTime>
 #include "enums.h"
 
 class QTimer;
+
+typedef QMap<QString, QVariantMap> BluezInterfaceMap;
+Q_DECLARE_METATYPE(BluezInterfaceMap)
 
 class BleInfo
 {
@@ -39,6 +42,7 @@ public:
     bool isOnePodInCase = false;
     bool areBothPodsInCase = false;
     bool primaryLeft = true; // True if left pod is primary, false if right pod is primary
+    bool isCaseBeacon = false; // Independent 19-byte charging case BLE advertisement
 
     // Lid state enumeration
     enum class LidState
@@ -63,7 +67,7 @@ public:
     QDateTime lastSeen; // Timestamp of last detection
 };
 
-class BleManager : public QObject
+class BleManager : public QObject, protected QDBusContext
 {
     Q_OBJECT
 public:
@@ -73,17 +77,24 @@ public:
     void startScan();
     void stopScan();
     bool isScanning() const;
+    void scanExistingDevices();
 
 private slots:
-    void onDeviceDiscovered(const QBluetoothDeviceInfo &info);
-    void onScanFinished();
-    void onErrorOccurred(QBluetoothDeviceDiscoveryAgent::Error error);
+    void onInterfacesAdded(const QDBusObjectPath &objectPath, const BluezInterfaceMap &interfaces);
+    void onPropertiesChanged(const QString &interface, const QVariantMap &changedProps, const QStringList &invalidatedProps);
+    void ensureDiscoveryActive();
 
 signals:
     void deviceFound(const BleInfo &device);
 
 private:
-    QBluetoothDeviceDiscoveryAgent *discoveryAgent;
+    QString findAdapterPath();
+    void processManufacturerData(const QString &address, const QString &name, const QByteArray &appleData);
+
+    QDBusConnection m_dbus;
+    QString m_adapterPath;
+    bool m_scanning = false;
+    QTimer *m_watchdogTimer = nullptr;
 };
 
 #endif // BLEMANAGER_H
