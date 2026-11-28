@@ -75,15 +75,17 @@ ApplicationWindow {
                     width: 220
                     height: 24
                     radius: 12
-                    color: !airPodsTrayApp.airpodsConnected ? "#FF453A" : (!airPodsTrayApp.deviceInfo.ownsConnection ? "#FF9F0A" : "#30D158")
+                    color: (!airPodsTrayApp.airpodsConnected && airPodsTrayApp.deviceInfo.activeOwnerName === "")
+                           ? "#FF453A"
+                           : (!airPodsTrayApp.deviceInfo.ownsConnection ? "#FF9F0A" : "#30D158")
                     opacity: 0.85
                     visible: !airPodsTrayApp.airpodsConnected || !airPodsTrayApp.deviceInfo.ownsConnection
 
                     Label {
                         anchors.centerIn: parent
-                        text: !airPodsTrayApp.airpodsConnected
+                        text: (!airPodsTrayApp.airpodsConnected && airPodsTrayApp.deviceInfo.activeOwnerName === "")
                               ? qsTr("Disconnected")
-                              : (airPodsTrayApp.deviceInfo.activeOwnerName !== ""
+                              : (airPodsTrayApp.deviceInfo.activeOwnerName !== "" && airPodsTrayApp.deviceInfo.activeOwnerName !== "Another Device"
                                  ? qsTr("In Use on %1").arg(airPodsTrayApp.deviceInfo.activeOwnerName)
                                  : qsTr("In Use on Another Device"))
                         color: "white"

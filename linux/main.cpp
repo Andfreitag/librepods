@@ -19,6 +19,7 @@
 #include <QStandardPaths>
 #include <QDateTime>
 #include <QSet>
+#include <QHash>
 #include <QQueue>
 
 #include "airpods_packets.h"
@@ -153,6 +154,14 @@ public:
 
         // Load settings
         m_deviceInfo->loadFromSettings(*m_settings);
+        m_settings->beginGroup("KnownPeers");
+        for (const QString &suffixKey : m_settings->childKeys()) {
+            const QString peerName = m_settings->value(suffixKey).toString();
+            if (!peerName.isEmpty()) {
+                m_knownPeerNamesBySuffix.insert(suffixKey.toUpper(), peerName);
+            }
+        }
+        m_settings->endGroup();
         if (m_deviceInfo->lastBluetoothAddress().isEmpty()) {
             QString pairedMac = monitor->findPairedAirPodsAddress();
             if (!pairedMac.isEmpty()) {
@@ -1188,6 +1197,16 @@ private slots:
                     dev.type = resp->deviceType;
                     m_connectedDevices.append(dev);
                 }
+                if (!resp->senderMac.isEmpty() && !resp->deviceType.isEmpty()) {
+                    const QByteArray suffix = macSuffix3Bytes(resp->senderMac);
+                    if (suffix.size() == 3) {
+                        const QString key = QString::fromLatin1(suffix.toHex().toUpper());
+                        if (m_knownPeerNamesBySuffix.value(key) != resp->deviceType) {
+                            m_knownPeerNamesBySuffix.insert(key, resp->deviceType);
+                            m_settings->setValue(QStringLiteral("KnownPeers/") + key, resp->deviceType);
+                        }
+                    }
+                }
 
                 if (resp->setOwnershipToFalse) {
                     if (m_recentlyTookControl && !resp->reasonReverseTapped) {
@@ -1448,6 +1467,11 @@ private slots:
                         }
                         LOG_INFO("BLE case beacon battery updated: " << m_deviceInfo->batteryStatus());
                     }
+                    if (!connected &&
+                        static_cast<quint8>(decrypted[4]) != 0xFF &&
+                        static_cast<quint8>(decrypted[5]) != 0xFF) {
+                        m_deviceInfo->setActiveOwnerName(QString());
+                    }
                 }
             }
             return;
@@ -1466,6 +1490,22 @@ private slots:
             m_deviceInfo->getBattery()->parseEncryptedPacket(decryptet, device.primaryLeft, device.isThisPodInTheCase, isModelHeadset(m_deviceInfo->model()));
             m_deviceInfo->updateBatteryStatus();
             m_deviceInfo->getEarDetection()->overrideEarDetectionStatus(device.isPrimaryInEar, device.isSecondaryInEar);
+
+            const QByteArray activeHostSuffix = decryptet.size() >= 7 ? decryptet.mid(4, 3) : QByteArray();
+            const QByteArray localSuffix = macSuffix3Bytes(m_localBluetoothAddress);
+            const bool hasRemoteHost = activeHostSuffix.size() == 3 &&
+                                       activeHostSuffix != QByteArray(3, '\0') &&
+                                       activeHostSuffix != localSuffix;
+            if (device.connectionState != BleInfo::ConnectionState::DISCONNECTED &&
+                hasRemoteHost &&
+                !device.areBothPodsInCase) {
+                const QString suffixKey = QString::fromLatin1(activeHostSuffix.toHex().toUpper());
+                const QString peerName = m_knownPeerNamesBySuffix.value(suffixKey);
+                m_deviceInfo->setActiveOwnerName(peerName.isEmpty() ? QStringLiteral("Another Device") : peerName);
+            } else {
+                m_deviceInfo->setActiveOwnerName(QString());
+            }
+
             const bool wasInEar = m_lastBleInEar;
             const bool nowInEar = device.isPrimaryInEar || device.isSecondaryInEar;
             m_lastBleInEar = nowInEar;
@@ -1650,6 +1690,24 @@ private:
         return queryBluezFallback ? monitor->findPairedAirPodsAddress() : QString();
     }
 
+    static QByteArray macSuffix3Bytes(const QString &mac)
+    {
+        const QStringList parts = mac.split(':');
+        if (parts.size() != 6) {
+            return QByteArray();
+        }
+        QByteArray out(3, 0);
+        for (int i = 0; i < 3; ++i) {
+            bool ok = false;
+            const uint byteVal = parts[3 + i].toUInt(&ok, 16);
+            if (!ok || byteVal > 0xFF) {
+                return QByteArray();
+            }
+            out[i] = static_cast<char>(byteVal);
+        }
+        return out;
+    }
+
     QBluetoothSocket *socket = nullptr;
     QBluetoothSocket *phoneSocket = nullptr;
     QByteArray lastBatteryStatus;
@@ -1666,6 +1724,7 @@ private:
     SystemSleepMonitor *m_systemSleepMonitor = nullptr;
     QString m_phoneMacStatus;
     QString m_localBluetoothAddress;
+    QHash<QString, QString> m_knownPeerNamesBySuffix;
     QList<AirPodsPackets::SmartRouting::ConnectedDevice> m_connectedDevices;
     QList<AirPodsPackets::SmartRouting::ConnectedDevice> m_oldConnectedDevices;
     std::optional<AirPodsPackets::SmartRouting::AudioSource> m_audioSource;
